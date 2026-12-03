@@ -388,7 +388,7 @@ function fmtEmail(v) {
 
 // Email de cambios de precio: resumen arriba (cuántos cambios, variación
 // promedio, subas/bajas) y una tabla por producto con Antes → Ahora → % y monto
-// de variación, ordenada de mayor a menor aumento.
+// de variación, ordenada por dosis (mg) ascendente.
 function buildEmailHtml(changedMeds, changesByMed, warnings) {
   changesByMed = changesByMed || {};
   let fecha = new Date().toLocaleDateString('es-AR', {
@@ -434,11 +434,10 @@ function buildEmailHtml(changedMeds, changesByMed, warnings) {
 
   const meds = changedMeds.slice().sort((a, b) => ORDEN.indexOf(a) - ORDEN.indexOf(b));
   for (const med of meds) {
-    const cambios = (changesByMed[med] || []).slice().sort((a, b) => {
-      const ka = a.oldPvp ? (a.newPvp - a.oldPvp) / a.oldPvp : -Infinity;
-      const kb = b.oldPvp ? (b.newPvp - b.oldPvp) / b.oldPvp : -Infinity;
-      return kb - ka; // mayor aumento primero; las "nuevas" al final
-    });
+    // Dentro de cada producto, por dosis ascendente (2.5 → 5 → 7.5 → 10 mg).
+    // El nombre de la dosis empieza con los mg ("2.5mg (KwikPen x1)").
+    const mgDe = (c) => { const v = parseFloat(c.name); return Number.isNaN(v) ? Infinity : v; };
+    const cambios = (changesByMed[med] || []).slice().sort((a, b) => mgDe(a) - mgDe(b));
     if (!cambios.length) continue;
     html += `<h3 style="margin:22px 0 2px;font-size:16px">${med} <span style="color:#94a3b8;font-weight:400;font-size:13px">· ${LAB[med] || ''}</span></h3>`;
     html += `<table role="presentation" style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">`;
