@@ -440,11 +440,11 @@ function buildEmailHtml(changedMeds, changesByMed, warnings) {
     if (!cambios.length) continue;
     html += `<h3 style="margin:22px 0 2px;font-size:16px">${med} <span style="color:#94a3b8;font-weight:400;font-size:13px">· ${LAB[med] || ''}</span></h3>`;
     html += `<table role="presentation" style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">`;
-    // La variación va en la PRIMERA columna y sin rojo/verde: color neutro
-    // (el del texto) y la flecha ▲/▼ indica si sube o baja.
+    // Columnas: producto (presentación) primero y la variación segunda. Sin
+    // rojo/verde: color neutro y la flecha ▲/▼ indica si sube o baja.
     html += `<tr style="color:#64748b;font-size:11px;letter-spacing:.03em">`
-      + `<th style="padding:4px 6px;text-align:left;font-weight:600;width:24%">VARIACIÓN</th>`
       + `<th style="padding:4px 6px;text-align:left;font-weight:600">PRESENTACIÓN</th>`
+      + `<th style="padding:4px 6px;text-align:left;font-weight:600;width:24%">VARIACIÓN</th>`
       + `<th style="padding:4px 6px;text-align:right;font-weight:600">ANTES</th>`
       + `<th style="padding:4px 6px;text-align:right;font-weight:600">AHORA</th></tr>`;
     for (const c of cambios) {
@@ -461,8 +461,8 @@ function buildEmailHtml(changedMeds, changesByMed, warnings) {
           + `<br><span style="color:#94a3b8;font-size:12px;white-space:nowrap">${signo}${fmtEmail(Math.abs(diff))}</span>`;
       }
       html += `<tr style="border-top:1px solid #eef2f7">`
-        + `<td style="padding:8px 6px;text-align:left">${variacion}</td>`
         + `<td style="padding:8px 6px">${c.name}</td>`
+        + `<td style="padding:8px 6px;text-align:left">${variacion}</td>`
         + `<td style="padding:8px 6px;text-align:right;color:#94a3b8;white-space:nowrap">${c.oldPvp != null ? fmtEmail(c.oldPvp) : '—'}</td>`
         + `<td style="padding:8px 6px;text-align:right;font-weight:700;white-space:nowrap">${fmtEmail(c.newPvp)}</td></tr>`;
     }
