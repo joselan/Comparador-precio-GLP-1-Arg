@@ -381,40 +381,104 @@ async function fetchPricesDocViaRest() {
 }
 
 // --- Email ---
-function buildEmailHtml(changedMeds, newPrices, warnings) {
-  const now = new Date().toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
-  let html = `<h2 style="color:#1e40af;margin-bottom:4px">Actualización de precios GLP-1</h2>
-              <p style="color:#64748b;margin-top:0">${now}</p>`;
+// PVP en ARS sin centavos para el email (más limpio de leer): "$ 707.814".
+function fmtEmail(v) {
+  return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(v);
+}
 
-  for (const medName of changedMeds) {
-    const doses = newPrices[medName] || {};
-    html += `<hr style="margin:16px 0"><h3 style="margin:0 0 8px">${medName}</h3>`;
+// Email de cambios de precio: resumen arriba (cuántos cambios, variación
+// promedio, subas/bajas) y una tabla por producto con Antes → Ahora → % y monto
+// de variación, ordenada de mayor a menor aumento.
+function buildEmailHtml(changedMeds, changesByMed, warnings) {
+  changesByMed = changesByMed || {};
+  let fecha = new Date().toLocaleDateString('es-AR', {
+    weekday: 'long', day: '2-digit', month: 'long', year: 'numeric',
+    timeZone: 'America/Argentina/Buenos_Aires',
+  });
+  fecha = fecha.charAt(0).toUpperCase() + fecha.slice(1);
+  const LAB = { Mounjaro: 'Adium', Ozempic: 'Novo Nordisk', Wegovy: 'Novo Nordisk', Dutide: 'Elea', Obetide: 'Elea' };
+  const ORDEN = ['Mounjaro', 'Ozempic', 'Wegovy', 'Dutide', 'Obetide'];
 
-    if (medName === 'Mounjaro') {
-      for (const [doseName, price] of Object.entries(doses)) {
-        const psp = price * 0.70;
-        const farm = psp * 0.80;
-        html += `
-          <p><b>${doseName}</b>: PVP <b>${formatARS(price)}</b><br>
-             Con el 30% del programa Con Voz queda en <b>${formatARS(psp)}</b>;
-             sumando el 20% de descuento de algunas farmacias, en <b>${formatARS(farm)}</b>.</p>`;
-      }
-    } else {
-      for (const [doseName, price] of Object.entries(doses)) {
-        html += `<p>${doseName}: <b>${formatARS(price)}</b></p>`;
-      }
+  // Aplanar los cambios para el resumen.
+  const all = [];
+  for (const med of changedMeds) (changesByMed[med] || []).forEach(c => all.push({ med, ...c }));
+  const conPct = all.filter(c => c.oldPvp != null && c.oldPvp > 0);
+  const subas = conPct.filter(c => c.newPvp > c.oldPvp);
+  const bajas = conPct.filter(c => c.newPvp < c.oldPvp);
+  const nuevas = all.filter(c => c.oldPvp == null);
+  const promPct = conPct.length
+    ? conPct.reduce((s, c) => s + ((c.newPvp - c.oldPvp) / c.oldPvp * 100), 0) / conPct.length
+    : 0;
+
+  let html = `<div style="font-family:system-ui,'Segoe UI',Arial,sans-serif;color:#0f172a;max-width:640px;margin:0 auto">`;
+  html += `<h2 style="color:#1e40af;margin:0 0 2px;font-size:20px">Actualización de precios GLP-1</h2>`;
+  html += `<p style="color:#64748b;margin:0 0 16px;font-size:13px">${fecha}</p>`;
+
+  if (all.length) {
+    html += `<div style="background:#eff6ff;border:1px solid #dbeafe;border-radius:10px;padding:12px 14px;margin:0 0 20px;font-size:14px;line-height:1.55">`;
+    html += `<b>${all.length}</b> ${all.length === 1 ? 'cambio de precio' : 'cambios de precio'} en <b>${changedMeds.length}</b> ${changedMeds.length === 1 ? 'producto' : 'productos'}.`;
+    if (conPct.length) {
+      const signo = promPct >= 0 ? '+' : '−';
+      const color = promPct >= 0 ? '#b91c1c' : '#15803d';
+      html += `<br>Variación promedio: <b style="color:${color}">${signo}${Math.abs(promPct).toFixed(1).replace('.', ',')}%</b>`;
+      const d = [];
+      if (subas.length) d.push(`${subas.length} ${subas.length === 1 ? 'suba' : 'subas'}`);
+      if (bajas.length) d.push(`${bajas.length} ${bajas.length === 1 ? 'baja' : 'bajas'}`);
+      if (nuevas.length) d.push(`${nuevas.length} ${nuevas.length === 1 ? 'nueva' : 'nuevas'}`);
+      if (d.length) html += ` <span style="color:#64748b">(${d.join(' · ')})</span>`;
     }
+    html += `</div>`;
+  } else {
+    html += `<p style="color:#64748b;font-size:14px;margin:0 0 16px">Sin cambios de precio en esta corrida.</p>`;
+  }
+
+  const meds = changedMeds.slice().sort((a, b) => ORDEN.indexOf(a) - ORDEN.indexOf(b));
+  for (const med of meds) {
+    const cambios = (changesByMed[med] || []).slice().sort((a, b) => {
+      const ka = a.oldPvp ? (a.newPvp - a.oldPvp) / a.oldPvp : -Infinity;
+      const kb = b.oldPvp ? (b.newPvp - b.oldPvp) / b.oldPvp : -Infinity;
+      return kb - ka; // mayor aumento primero; las "nuevas" al final
+    });
+    if (!cambios.length) continue;
+    html += `<h3 style="margin:22px 0 2px;font-size:16px">${med} <span style="color:#94a3b8;font-weight:400;font-size:13px">· ${LAB[med] || ''}</span></h3>`;
+    html += `<table role="presentation" style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">`;
+    html += `<tr style="color:#64748b;font-size:11px;letter-spacing:.03em">`
+      + `<th style="padding:4px 6px;text-align:left;font-weight:600">PRESENTACIÓN</th>`
+      + `<th style="padding:4px 6px;text-align:right;font-weight:600">ANTES</th>`
+      + `<th style="padding:4px 6px;text-align:right;font-weight:600">AHORA</th>`
+      + `<th style="padding:4px 6px;text-align:right;font-weight:600">VARIACIÓN</th></tr>`;
+    for (const c of cambios) {
+      let variacion;
+      if (c.oldPvp == null || c.oldPvp === 0) {
+        variacion = `<span style="color:#1d4ed8;font-weight:700">NUEVO</span>`;
+      } else {
+        const diff = c.newPvp - c.oldPvp;
+        const pct = diff / c.oldPvp * 100;
+        const sube = diff > 0;
+        const color = sube ? '#b91c1c' : '#15803d';
+        const flecha = sube ? '▲' : '▼';
+        const signo = sube ? '+' : '−';
+        variacion = `<span style="color:${color};font-weight:700;white-space:nowrap">${flecha} ${signo}${Math.abs(pct).toFixed(1).replace('.', ',')}%</span>`
+          + `<br><span style="color:#94a3b8;font-size:12px;white-space:nowrap">${signo}${fmtEmail(Math.abs(diff))}</span>`;
+      }
+      html += `<tr style="border-top:1px solid #eef2f7">`
+        + `<td style="padding:8px 6px">${c.name}</td>`
+        + `<td style="padding:8px 6px;text-align:right;color:#94a3b8;white-space:nowrap">${c.oldPvp != null ? fmtEmail(c.oldPvp) : '—'}</td>`
+        + `<td style="padding:8px 6px;text-align:right;font-weight:700;white-space:nowrap">${fmtEmail(c.newPvp)}</td>`
+        + `<td style="padding:8px 6px;text-align:right">${variacion}</td></tr>`;
+    }
+    html += `</table>`;
   }
 
   if (warnings.length > 0) {
-    html += `<hr style="margin:16px 0"><h3 style="color:#b45309;margin:0 0 8px">⚠ Advertencias del scraper</h3>`;
-    for (const w of warnings) {
-      html += `<p style="color:#b45309;margin:4px 0">${w}</p>`;
-    }
+    html += `<hr style="border:none;border-top:1px solid #e2e8f0;margin:22px 0 8px"><h3 style="color:#b45309;margin:0 0 8px;font-size:15px">⚠ Advertencias del scraper</h3>`;
+    for (const w of warnings) html += `<p style="color:#b45309;margin:4px 0;font-size:13px">${w}</p>`;
   }
 
-  html += `<hr style="margin:16px 0"><p style="font-size:14px;color:#0f172a">Siempre podés ver y comparar los precios actualizados en la web:<br><a href="https://comparador-precio-glp-1-arg.vercel.app/" style="color:#1e40af;font-weight:bold">comparador-precio-glp-1-arg.vercel.app</a></p>`;
-  html += `<hr><p style="color:#94a3b8;font-size:12px">Fuente: alfabeta.net · Comparador GLP-1 Argentina</p>`;
+  html += `<hr style="border:none;border-top:1px solid #e2e8f0;margin:22px 0 8px">`;
+  html += `<p style="font-size:14px;color:#0f172a;margin:8px 0">Siempre podés ver y comparar los precios actualizados en la web:<br><a href="https://comparador-precio-glp-1-arg.vercel.app/" style="color:#1e40af;font-weight:bold">comparador-precio-glp-1-arg.vercel.app</a></p>`;
+  html += `<p style="color:#94a3b8;font-size:12px;margin:4px 0">Fuente: alfabeta.net · Comparador precios GLP-1/GIP Argentina</p>`;
+  html += `</div>`;
   return html;
 }
 
@@ -475,7 +539,7 @@ async function sendTestEmail() {
   }
 }
 
-async function sendEmail(changedMeds, newPrices, warnings) {
+async function sendEmail(changedMeds, changesByMed, warnings) {
   if (!GMAIL_APP_PASSWORD) {
     console.log('  ⚠ GMAIL_APP_PASSWORD no configurado — se omite el email');
     return;
@@ -506,7 +570,7 @@ async function sendEmail(changedMeds, newPrices, warnings) {
     from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
     to: ALERT_TO.join(', '),
     subject,
-    html: buildEmailHtml(changedMeds, newPrices, warnings),
+    html: buildEmailHtml(changedMeds, changesByMed, warnings),
   };
   if (avisaEquipo) mailOptions.bcc = ALERT_BCC.join(', ');
   try {
@@ -725,7 +789,9 @@ async function main() {
   });
 
   const changedMeds = [];
-  const newPricesForChanged = {};
+  // Por producto, las dosis que efectivamente cambiaron: { name, oldPvp, newPvp }.
+  // Alimenta el email con la comparación antes→ahora y el % de variación.
+  const changesByMed = {};
   const allWarnings = [];
   let structureChanged = false;
   let medsWithPrices = 0;
@@ -753,6 +819,7 @@ async function main() {
 
         let medChanged = false;
         const updatedDoses = [];
+        const changedDoses = []; // { name, oldPvp, newPvp } para el email
 
         for (const doseCfg of config.doses) {
           const existing = oldByName[doseCfg.dbName];
@@ -779,6 +846,7 @@ async function main() {
             updatedDoses.push({ ...(existing || { name: doseCfg.dbName }), pvp: newPvp });
             medChanged = true;
             if (!existing) structureChanged = true;
+            changedDoses.push({ name: doseCfg.dbName, oldPvp: null, newPvp });
             console.log(`  + ${doseCfg.dbName}: precio inicial ${formatARS(newPvp)}`);
             continue;
           }
@@ -792,6 +860,7 @@ async function main() {
           }
           if (newPvp !== oldPvp) {
             medChanged = true;
+            changedDoses.push({ name: doseCfg.dbName, oldPvp, newPvp });
             if (delta > WARN_CHANGE) {
               allWarnings.push(`⚠ ${medName} ${doseCfg.dbName}: cambio grande de ${formatARS(oldPvp)} a ${formatARS(newPvp)} (${(delta * 100).toFixed(0)}%) — aplicado, pero conviene verificarlo.`);
             }
@@ -818,7 +887,7 @@ async function main() {
 
         if (medChanged) {
           changedMeds.push(medName);
-          newPricesForChanged[medName] = prices;
+          changesByMed[medName] = changedDoses;
           console.log(`  → Precios actualizados`);
         } else {
           console.log(`  → Sin cambios`);
@@ -899,7 +968,7 @@ async function main() {
   // informativas no disparan correo por sí solas.
   const alertas = allWarnings.filter(esAlerta);
   if (changedMeds.length > 0 || alertas.length > 0) {
-    await sendEmail(changedMeds, newPricesForChanged, allWarnings);
+    await sendEmail(changedMeds, changesByMed, allWarnings);
   } else {
     const info = allWarnings.length ? ` (${allWarnings.length} advertencia(s) informativa(s), sin alertas)` : '';
     console.log(`\n— Sin cambios de precios ni alertas: no se envía email${info}`);
