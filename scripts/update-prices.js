@@ -419,8 +419,7 @@ function buildEmailHtml(changedMeds, changesByMed, warnings) {
     html += `<b>${all.length}</b> ${all.length === 1 ? 'cambio de precio' : 'cambios de precio'} en <b>${changedMeds.length}</b> ${changedMeds.length === 1 ? 'producto' : 'productos'}.`;
     if (conPct.length) {
       const signo = promPct >= 0 ? '+' : '−';
-      const color = promPct >= 0 ? '#b91c1c' : '#15803d';
-      html += `<br>Variación promedio: <b style="color:${color}">${signo}${Math.abs(promPct).toFixed(1).replace('.', ',')}%</b>`;
+      html += `<br>Variación promedio: <b>${signo}${Math.abs(promPct).toFixed(1).replace('.', ',')}%</b>`;
       const d = [];
       if (subas.length) d.push(`${subas.length} ${subas.length === 1 ? 'suba' : 'subas'}`);
       if (bajas.length) d.push(`${bajas.length} ${bajas.length === 1 ? 'baja' : 'bajas'}`);
@@ -441,30 +440,31 @@ function buildEmailHtml(changedMeds, changesByMed, warnings) {
     if (!cambios.length) continue;
     html += `<h3 style="margin:22px 0 2px;font-size:16px">${med} <span style="color:#94a3b8;font-weight:400;font-size:13px">· ${LAB[med] || ''}</span></h3>`;
     html += `<table role="presentation" style="width:100%;border-collapse:collapse;font-size:14px;margin-top:6px">`;
+    // La variación va en la PRIMERA columna y sin rojo/verde: color neutro
+    // (el del texto) y la flecha ▲/▼ indica si sube o baja.
     html += `<tr style="color:#64748b;font-size:11px;letter-spacing:.03em">`
+      + `<th style="padding:4px 6px;text-align:left;font-weight:600;width:24%">VARIACIÓN</th>`
       + `<th style="padding:4px 6px;text-align:left;font-weight:600">PRESENTACIÓN</th>`
       + `<th style="padding:4px 6px;text-align:right;font-weight:600">ANTES</th>`
-      + `<th style="padding:4px 6px;text-align:right;font-weight:600">AHORA</th>`
-      + `<th style="padding:4px 6px;text-align:right;font-weight:600">VARIACIÓN</th></tr>`;
+      + `<th style="padding:4px 6px;text-align:right;font-weight:600">AHORA</th></tr>`;
     for (const c of cambios) {
       let variacion;
       if (c.oldPvp == null || c.oldPvp === 0) {
-        variacion = `<span style="color:#1d4ed8;font-weight:700">NUEVO</span>`;
+        variacion = `<span style="font-weight:700">NUEVO</span>`;
       } else {
         const diff = c.newPvp - c.oldPvp;
         const pct = diff / c.oldPvp * 100;
         const sube = diff > 0;
-        const color = sube ? '#b91c1c' : '#15803d';
         const flecha = sube ? '▲' : '▼';
         const signo = sube ? '+' : '−';
-        variacion = `<span style="color:${color};font-weight:700;white-space:nowrap">${flecha} ${signo}${Math.abs(pct).toFixed(1).replace('.', ',')}%</span>`
+        variacion = `<span style="font-weight:700;white-space:nowrap">${flecha} ${signo}${Math.abs(pct).toFixed(1).replace('.', ',')}%</span>`
           + `<br><span style="color:#94a3b8;font-size:12px;white-space:nowrap">${signo}${fmtEmail(Math.abs(diff))}</span>`;
       }
       html += `<tr style="border-top:1px solid #eef2f7">`
+        + `<td style="padding:8px 6px;text-align:left">${variacion}</td>`
         + `<td style="padding:8px 6px">${c.name}</td>`
         + `<td style="padding:8px 6px;text-align:right;color:#94a3b8;white-space:nowrap">${c.oldPvp != null ? fmtEmail(c.oldPvp) : '—'}</td>`
-        + `<td style="padding:8px 6px;text-align:right;font-weight:700;white-space:nowrap">${fmtEmail(c.newPvp)}</td>`
-        + `<td style="padding:8px 6px;text-align:right">${variacion}</td></tr>`;
+        + `<td style="padding:8px 6px;text-align:right;font-weight:700;white-space:nowrap">${fmtEmail(c.newPvp)}</td></tr>`;
     }
     html += `</table>`;
   }
