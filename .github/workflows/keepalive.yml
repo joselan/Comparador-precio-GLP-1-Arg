@@ -37,7 +37,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          for wf in update-prices.yml keepalive.yml; do
+          for wf in update-prices.yml enviar-autorizados.yml keepalive.yml; do
             state=$(gh api "repos/$REPO/actions/workflows/$wf" --jq .state 2>/dev/null || echo "unknown")
             echo "$wf: $state"
             if [ "$state" = "disabled_inactivity" ]; then

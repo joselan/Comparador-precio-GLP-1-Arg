@@ -1,11 +1,23 @@
 name: Test Alert Email
 
-# Manda un correo de PRUEBA a los destinatarios de alertas (no scrapea ni toca
-# Firebase). Sirve para verificar que las alertas llegan bien a cada casilla.
+# Manda un correo de PRUEBA (no scrapea ni toca los precios). Recorre el mismo
+# circuito que un aviso real: al admin le llega la vista previa con el botón
+# "Autorizo a mandar este mail a todos" y, al autorizarlo, el workflow "Enviar
+# mails autorizados" hace el envío. Sirve para probar el botón de punta a punta.
+#
+# Por defecto el envío final va SÓLO al admin (no molesta al equipo). Para probar
+# que llega a cada casilla del equipo, disparalo a mano con "al_equipo" tildado:
+# igual no sale nada hasta que el admin lo autorice.
+#
 #   - Se puede disparar a mano desde la pestaña Actions (workflow_dispatch).
 #   - También corre solo cuando cambia este mismo archivo (para probar el setup).
 on:
   workflow_dispatch:
+    inputs:
+      al_equipo:
+        description: 'Al autorizarlo, enviar la prueba a TODO el equipo (por defecto: solo al admin)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -28,7 +40,9 @@ jobs:
         working-directory: scripts
 
       - name: Send test email
-        run: node update-prices.js --test-email
+        run: node update-prices.js --test-email ${{ inputs.al_equipo == true && '--al-equipo' || '' }}
         working-directory: scripts
         env:
+          # Para guardar el mail pendiente de autorización en Firestore.
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}

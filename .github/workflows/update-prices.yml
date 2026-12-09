@@ -2,14 +2,17 @@ name: Update GLP-1 Prices
 
 on:
   schedule:
-    # Las alertas de precios SOLO salen entre las 8 y las 21 ART. Para lograrlo, el
-    # scraper corre únicamente dentro de esa franja: así cualquier email que mande
-    # cae en horario. El primer run del día (8 AM) toma los cambios ocurridos fuera
-    # de horario (de noche) y recién ahí los avisa. ART = UTC-3.
-    - cron: '0 11 * * 1-5'  #  8:00 AM ART (UTC-3) Mon–Fri — primer aviso del día
-    - cron: '0 15 * * 1-5'  # 12:00 PM ART
-    - cron: '0 19 * * 1-5'  #  4:00 PM ART
-    - cron: '0 23 * * 1-5'  #  8:00 PM ART
+    # Cuatro revisiones por día hábil, dentro de la franja 8–21 ART (UTC-3).
+    # OJO: GitHub NO garantiza el horario de los cron; con la hora en punto se
+    # llegaron a disparar con 8–13 h de atraso (de madrugada). Por eso van en el
+    # minuto 17 (fuera del pico) y, sobre todo, por eso el aviso al equipo no
+    # depende de cuándo corra el scraper: al admin le llega la vista previa a la
+    # hora que sea, y el mail al equipo sale recién cuando lo autoriza, siempre
+    # entre las 8 y las 21 (workflow "Enviar mails autorizados").
+    - cron: '17 11 * * 1-5'  #  8:17 AM ART Mon–Fri
+    - cron: '17 15 * * 1-5'  # 12:17 PM ART
+    - cron: '17 19 * * 1-5'  #  4:17 PM ART
+    - cron: '17 23 * * 1-5'  #  8:17 PM ART
   push:
     branches: [main]
     # Sólo re-corre el scraper cuando cambia el scraper (o sus deps), no cualquier

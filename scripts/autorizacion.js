@@ -11,7 +11,12 @@
  *      Firestore le permiten hacer a un cliente, y sólo conociendo el id).
  *   3. El workflow "Enviar mails autorizados" (`--enviar-autorizados`) toma los
  *      aprobados y recién ahí los envía al equipo, siempre entre las 8 y las 21
- *      ART. Lo autorizado fuera de horario sale en la primera corrida de las 8.
+ *      ART. Lo autorizado fuera de horario sale a las 8.
+ *
+ * El envío NO depende de los horarios programados de GitHub (que suelen correr
+ * con horas de atraso): mientras haya un mail reciente esperando la autorización
+ * o uno autorizado esperando las 8, la corrida se queda viva revisando, y al
+ * llegar a su tiempo máximo encadena la siguiente (ver el workflow).
  *
  * El id del documento es un secreto aleatorio (192 bits) que sólo viaja en el
  * mail de vista previa: por eso NUNCA se imprime en los logs (el repo es público
@@ -30,7 +35,8 @@ const URL_AUTORIZAR = 'https://comparador-precio-glp-1-arg.vercel.app/autorizar'
 const DIAS_VIGENCIA = 7;
 // Mientras un pendiente tenga menos de estas horas, la corrida se queda
 // esperando la autorización para enviarlo a los segundos de que toquen el botón.
-// Pasado ese plazo, se revisa sólo al inicio de cada corrida (8, 12, 16 y 20 h).
+// Pasado ese plazo ya no se lo espera: si lo autorizan más tarde, sale en la
+// próxima corrida programada (cada pocas horas).
 const HORAS_ESPERA_ACTIVA = 24;
 // Ventana de envío al equipo, en hora de Argentina: [8, 21).
 const HORA_DESDE = 8;
@@ -143,11 +149,14 @@ async function crearPendiente(db, { tipo, asunto, html, resumen = '', destinatar
  * El paso aprobado → enviando se hace en una transacción: si dos corridas ven el
  * mismo mail aprobado, sólo una lo toma (nunca sale dos veces).
  *
- * Devuelve contadores; `esperando` dice cuántos mails siguen a la espera de que
- * el admin toque el botón (pendientes recientes o errores reintentables).
+ * Devuelve contadores. Los que indican que todavía queda trabajo:
+ *   - `esperando`: mails a la espera de que el admin toque el botón (pendientes
+ *     recientes o errores reintentables);
+ *   - `aprobadosFueraDeHorario`: autorizados que esperan las 8;
+ *   - `enCurso`: envíos que otra corrida tiene tomados en este momento.
  */
 async function procesarPendientes(db, { enviar, ahora = new Date(), log = () => {} }) {
-  const r = { enviados: 0, errores: 0, vencidos: 0, esperando: 0, aprobadosFueraDeHorario: 0 };
+  const r = { enviados: 0, errores: 0, vencidos: 0, esperando: 0, aprobadosFueraDeHorario: 0, enCurso: 0 };
   const snap = await db.collection(COLECCION).where('estado', 'in', ESTADOS_ABIERTOS).get();
   const esperaActivaMs = HORAS_ESPERA_ACTIVA * 60 * 60 * 1000;
 
@@ -184,6 +193,8 @@ async function procesarPendientes(db, { enviar, ahora = new Date(), log = () => 
         });
         r.errores++;
         log(`  ✗ Envío interrumpido: "${d.asunto}"`);
+      } else {
+        r.enCurso++;
       }
       continue;
     }
@@ -216,49 +227,70 @@ async function procesarPendientes(db, { enviar, ahora = new Date(), log = () => 
 }
 
 /**
- * Procesa los pendientes y, si hay alguno reciente esperando la autorización,
- * se queda revisando cada `intervaloMs` para enviarlo apenas lo autoricen.
- * Corta cuando no queda nada que esperar, cuando termina el horario de envío
- * (lo aprobado de noche sale en la corrida de las 8) o al llegar a `maxMs`.
+ * Procesa los pendientes y se queda revisando mientras quede trabajo: un mail
+ * reciente esperando la autorización (para enviarlo a los segundos de que
+ * toquen el botón) o uno ya autorizado esperando las 8 (para que salga a las 8
+ * en punto, sin depender de un horario programado).
+ *
+ * Termina cuando no queda nada abierto. Si llega a `maxMs` con trabajo
+ * pendiente devuelve `continuar: true`: el workflow encadena otra corrida.
  */
 async function esperarYEnviar(db, {
   enviar,
   reloj = () => new Date(),
   dormir = (ms) => new Promise((res) => setTimeout(res, ms)),
-  maxMs = 250 * 60 * 1000,
+  maxMs = 300 * 60 * 1000,
   intervaloMs = 10 * 1000,
+  // Fuera de horario no se puede enviar nada: alcanza con revisar cada minuto.
+  intervaloFueraDeHorarioMs = 60 * 1000,
+  maxFallosSeguidos = 10,
   log = () => {},
 } = {}) {
   const inicio = reloj().getTime();
-  const total = { enviados: 0, errores: 0, vencidos: 0, pasadas: 0, motivo: '' };
-  let avisoEspera = false;
+  const total = { enviados: 0, errores: 0, vencidos: 0, pasadas: 0, continuar: false, motivo: '' };
+  let ultimoAviso = '';
+  let fallosSeguidos = 0;
   for (;;) {
     const ahora = reloj();
-    const r = await procesarPendientes(db, { enviar, ahora, log });
+    let r;
+    try {
+      r = await procesarPendientes(db, { enviar, ahora, log });
+      fallosSeguidos = 0;
+    } catch (err) {
+      // Un corte pasajero de Firestore no tiene que cortar la espera: se
+      // reintenta en la próxima pasada. Si insiste, se corta con error.
+      fallosSeguidos++;
+      log(`  ⚠ No se pudieron revisar los pendientes (${fallosSeguidos}/${maxFallosSeguidos}): ${sinDirecciones((err && err.message) || err)}`);
+      if (fallosSeguidos >= maxFallosSeguidos) throw err;
+      if (reloj().getTime() - inicio + intervaloFueraDeHorarioMs > maxMs) {
+        total.continuar = true;
+        total.motivo = 'tiempo máximo de la corrida: sigue la próxima';
+        break;
+      }
+      await dormir(intervaloFueraDeHorarioMs);
+      continue;
+    }
     total.enviados += r.enviados;
     total.errores += r.errores;
     total.vencidos += r.vencidos;
     total.pasadas++;
 
-    if (r.esperando === 0) {
-      total.motivo = r.aprobadosFueraDeHorario > 0
-        ? `fuera de horario: ${r.aprobadosFueraDeHorario} autorizado(s) quedan para las ${HORA_DESDE} h`
-        : 'no hay mails esperando autorización';
+    if (r.esperando + r.aprobadosFueraDeHorario + r.enCurso === 0) {
+      total.motivo = 'no queda nada por enviar ni esperando autorización';
       break;
     }
-    if (!enHorario(ahora)) {
-      total.motivo = 'fuera del horario de envío';
+    const pausa = enHorario(ahora) ? intervaloMs : intervaloFueraDeHorarioMs;
+    if (ahora.getTime() - inicio + pausa > maxMs) {
+      total.continuar = true;
+      total.motivo = 'tiempo máximo de la corrida: sigue la próxima';
       break;
     }
-    if (ahora.getTime() - inicio + intervaloMs > maxMs) {
-      total.motivo = 'tiempo máximo de la corrida (sigue la próxima)';
-      break;
+    const aviso = `esperando autorización: ${r.esperando} · autorizados esperando las ${HORA_DESDE} h: ${r.aprobadosFueraDeHorario}`;
+    if (aviso !== ultimoAviso) {
+      log(`  ⏳ ${aviso} (reviso cada ${Math.round(pausa / 1000)} s)`);
+      ultimoAviso = aviso;
     }
-    if (!avisoEspera) {
-      log(`  ⏳ ${r.esperando} mail(s) esperando autorización: reviso cada ${Math.round(intervaloMs / 1000)} s`);
-      avisoEspera = true;
-    }
-    await dormir(intervaloMs);
+    await dormir(pausa);
   }
   return total;
 }

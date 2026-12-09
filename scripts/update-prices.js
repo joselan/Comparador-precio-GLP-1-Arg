@@ -3,8 +3,10 @@
  * Scrapes www.alfabeta.net and updates Firebase Firestore with current PVP prices.
  * - Checks manualMode flag in Firebase; if true, skips all updates
  * - Saves price history snapshots to Firestore when prices change
- * - Sends email notification when prices change (nodemailer + Gmail App Password)
- * Runs via GitHub Actions at 12AM, 6AM, 12PM, 6PM Argentina time (Mon–Fri).
+ * - Sends email notification when prices change (nodemailer + Gmail App Password).
+ *   El aviso al equipo NO sale directo: al admin le llega una vista previa con un
+ *   botón para autorizarlo y recién ahí se envía (ver autorizacion.js).
+ * Runs via GitHub Actions at 8AM, 12PM, 4PM, 8PM Argentina time (Mon–Fri).
  *
  * Controles de calidad del scraping:
  * - Cada dosis se identifica por su valor numérico exacto de mg (evita que
@@ -25,10 +27,16 @@
 // con Node pelado).
 
 const DRY_RUN = process.argv.includes('--dry-run');
-// `node update-prices.js --test-email` sólo manda un correo de prueba a los
-// destinatarios y sale (no scrapea ni toca Firebase). Sirve para verificar que
-// las alertas llegan bien a cada casilla.
+// `node update-prices.js --test-email` sólo manda un correo de prueba y sale (no
+// scrapea ni toca los precios). Sirve para verificar que los avisos llegan bien
+// y para probar el botón de autorización.
 const TEST_EMAIL = process.argv.includes('--test-email');
+// Por defecto la prueba recorre todo el circuito de autorización pero el envío
+// final va SÓLO al admin. Con `--al-equipo`, al autorizarla le llega al equipo.
+const TEST_AL_EQUIPO = process.argv.includes('--al-equipo');
+// `node update-prices.js --enviar-autorizados` no scrapea: envía al equipo los
+// mails que el admin ya autorizó (ver autorizacion.js) y sale.
+const ENVIAR_AUTORIZADOS = process.argv.includes('--enviar-autorizados');
 
 // --- Firebase Init (lazy; se omite en dry-run) ---
 let admin = null;
@@ -49,7 +57,8 @@ const ADMIN_EMAIL = 'joselanglois@gmail.com';
 const EMAIL_FROM_NAME = 'Comparador precios GLP-1/GIP Argentina';
 // Destinatarios de las alertas. En el "Para" visible va sólo el admin; el equipo
 // va en copia oculta (CCO/BCC) para que no se vean las direcciones entre sí ni
-// haya "responder a todos". La lista de difusión de Adium
+// haya "responder a todos". NINGÚN mail le llega al equipo sin que el admin lo
+// autorice antes desde la vista previa (ver autorizacion.js). La lista de difusión de Adium
 // (Lista_EquipoEspecialDiabetes@) rechaza remitentes externos —mandamos desde
 // Gmail— así que se usan las casillas individuales del equipo. Se pueden
 // sobrescribir con ALERT_TO / ALERT_BCC (listas separadas por coma).
@@ -62,8 +71,6 @@ const ALERT_BCC = (process.env.ALERT_BCC || [
   'lcano', 'aaudisio', 'lrolon', 'sserpa', 'vkondratiuk', 'amignani',
 ].map((u) => `${u}@adium.com.ar`).join(', '))
   .split(',').map((s) => s.trim()).filter(Boolean);
-// Lista completa (para logs y el email de prueba).
-const ALERT_RECIPIENTS = [...ALERT_TO, ...ALERT_BCC];
 
 // Umbrales de control de cambios de precio (fracción sobre el precio anterior)
 const WARN_CHANGE = parseFloat(process.env.WARN_CHANGE || '0.40');
@@ -498,43 +505,75 @@ function esAlerta(w) {
   return ALERT_MARKERS.some((m) => w.includes(m));
 }
 
-// Correo de prueba: no scrapea ni toca Firebase, sólo verifica el canal.
+function crearTransporter() {
+  const nodemailer = require('nodemailer');
+  return nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user: ADMIN_EMAIL, pass: GMAIL_APP_PASSWORD },
+  });
+}
+
+// Todo mail destinado al equipo pasa primero por el admin: se guarda como
+// pendiente en Firestore y al admin le llega una VISTA PREVIA con el botón
+// "Autorizo a mandar este mail a todos". Recién cuando lo autoriza, el workflow
+// "Enviar mails autorizados" lo manda al equipo (ver autorizacion.js).
+// `html` y `asunto` son exactamente lo que va a recibir el equipo; `soloParaAdmin`
+// es contenido extra que ve únicamente el admin en la vista previa.
+// Requiere initFirebase(). El id del pendiente es secreto: no se imprime.
+async function enviarVistaPrevia(transporter, { tipo, asunto, html, resumen, soloAdmin = false, soloParaAdmin = '' }) {
+  const aut = require('./autorizacion.js');
+  let bloque;
+  try {
+    const id = await aut.crearPendiente(db, { tipo, asunto, html, resumen, destinatarios: ALERT_BCC.length, soloAdmin });
+    bloque = aut.bloqueAutorizacionHtml(aut.linkAutorizar(id), { destinatarios: ALERT_BCC.length, soloAdmin });
+  } catch (err) {
+    // Sin pendiente no hay botón: el mail queda sólo en el admin (nunca se
+    // envía al equipo sin autorización).
+    console.error('  ✗ No se pudo guardar el mail pendiente de autorización:', err.message);
+    bloque = aut.bloqueSinAutorizacionHtml(err.message);
+  }
+  await transporter.sendMail({
+    from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
+    to: ALERT_TO.join(', '),
+    subject: `[PARA AUTORIZAR] ${asunto}`,
+    html: aut.avisoVistaPreviaHtml() + html + soloParaAdmin + bloque,
+  });
+  const destino = soloAdmin ? 'sólo al admin (prueba)' : `a ${ALERT_BCC.length} destinatarios del equipo`;
+  console.log(`  ✉ Vista previa enviada al admin — el envío ${destino} queda pendiente de su autorización`);
+}
+
+// Correo de prueba: no scrapea. Recorre el mismo circuito que un aviso real
+// (vista previa al admin → botón de autorizar → envío), así sirve para probar
+// el botón. Por defecto el envío final va sólo al admin; con `--al-equipo`, al
+// autorizarlo le llega a todo el equipo.
 async function sendTestEmail() {
   if (!GMAIL_APP_PASSWORD) {
     console.log('  ⚠ GMAIL_APP_PASSWORD no configurado — no se puede enviar el email de prueba');
     process.exitCode = 1;
     return;
   }
-  const nodemailer = require('nodemailer');
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: { user: ADMIN_EMAIL, pass: GMAIL_APP_PASSWORD },
-  });
-  const html = `<div style="font-family:system-ui,Arial,sans-serif;color:#0f172a;line-height:1.5">
-    <h2 style="margin:0 0 8px">✅ Email de prueba — Comparador GLP-1</h2>
-    <p>Si estás leyendo esto, las alertas del scraper llegan bien a esta casilla.</p>
-    <p>De ahora en más vas a recibir un correo <b>sólo</b> cuando haya:</p>
-    <ul>
-      <li>Cambios de precio en algún producto</li>
-      <li>Bloqueos por cambios muy grandes (&gt; ${(BLOCK_CHANGE * 100).toFixed(0)}%)</li>
-      <li>Saltos grandes marcados para revisar (&gt; ${(WARN_CHANGE * 100).toFixed(0)}%)</li>
-      <li>Saltos de Mounjaro por encima de ±${(MOUNJARO_MAX_JUMP * 100).toFixed(0)}% o fallas del sync</li>
-    </ul>
-    <p>Si un día está todo bien y no cambia ningún precio, <b>no</b> te llega nada.</p>
-    <hr><p style="color:#94a3b8;font-size:12px">Destinatarios: ${ALERT_RECIPIENTS.join(', ')} · Fuente: alfabeta.net</p>
+  initFirebase();
+  const html = `<div style="font-family:system-ui,'Segoe UI',Arial,sans-serif;color:#0f172a;line-height:1.5;max-width:640px;margin:0 auto">
+    <h2 style="color:#1e40af;margin:0 0 8px;font-size:20px">Email de prueba</h2>
+    <p style="font-size:14px">Si estás leyendo esto, los avisos del Comparador de precios GLP-1/GIP llegan bien a esta casilla.</p>
+    <p style="font-size:14px">Vas a recibir un correo cuando cambie el precio de alguno de los productos.</p>
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:22px 0 8px">
+    <p style="font-size:14px;color:#0f172a;margin:8px 0">Siempre podés ver y comparar los precios actualizados en la web:<br><a href="https://comparador-precio-glp-1-arg.vercel.app/" style="color:#1e40af;font-weight:bold">comparador-precio-glp-1-arg.vercel.app</a></p>
+    <p style="color:#94a3b8;font-size:12px;margin:4px 0">Fuente: alfabeta.net · Comparador precios GLP-1/GIP Argentina</p>
   </div>`;
   try {
-    await transporter.sendMail({
-      from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
-      to: ALERT_TO.join(', '),
-      bcc: ALERT_BCC.join(', '),
-      subject: '✅ GLP-1 Comparador — email de prueba de alertas',
+    await enviarVistaPrevia(crearTransporter(), {
+      tipo: 'prueba',
+      asunto: '✅ GLP-1 Comparador — email de prueba',
       html,
+      resumen: 'Email de prueba',
+      soloAdmin: !TEST_AL_EQUIPO,
     });
-    console.log('  ✉ Email de prueba enviado a', ALERT_RECIPIENTS.join(', '));
   } catch (err) {
     console.error('  ✗ Error enviando email de prueba:', err.message);
     process.exitCode = 1;
+  } finally {
+    await admin.app().delete();
   }
 }
 
@@ -543,40 +582,72 @@ async function sendEmail(changedMeds, changesByMed, warnings) {
     console.log('  ⚠ GMAIL_APP_PASSWORD no configurado — se omite el email');
     return;
   }
-  const hasChanges = changedMeds.length > 0;
-  // Ventana de envío al equipo: sólo entre las 8 y las 21 ART. Las corridas
-  // programadas ya caen en esa franja, pero una corrida de DESPLIEGUE (push, al
-  // mergear un cambio del scraper) puede dispararse fuera de horario: en ese
-  // caso el mail va únicamente al admin, para no avisarle al equipo de madrugada.
-  const artHour = parseInt(
-    new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: 'numeric', hour12: false }).format(new Date()),
-    10
-  ) % 24;
-  const enHorario = artHour >= 8 && artHour < 21;
-  const subject = hasChanges
-    ? `💊 GLP-1 precios actualizados: ${changedMeds.join(', ')}`
-    : `⚠ GLP-1 scraper: advertencias (sin cambios de precios)`;
-  const nodemailer = require('nodemailer');
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: { user: ADMIN_EMAIL, pass: GMAIL_APP_PASSWORD },
-  });
-  // El equipo (BCC) recibe SÓLO cuando hay modificaciones de precios Y estamos
-  // en horario (8–21 ART). Si es sólo-advertencias, o fuera de horario, el mail
-  // va únicamente al admin (en Para): son operativos o no corresponde molestar.
-  const avisaEquipo = hasChanges && enHorario;
-  const mailOptions = {
-    from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
-    to: ALERT_TO.join(', '),
-    subject,
-    html: buildEmailHtml(changedMeds, changesByMed, warnings),
-  };
-  if (avisaEquipo) mailOptions.bcc = ALERT_BCC.join(', ');
+  const transporter = crearTransporter();
   try {
-    await transporter.sendMail(mailOptions);
-    console.log('  ✉ Email enviado a', (avisaEquipo ? ALERT_RECIPIENTS : ALERT_TO).join(', '));
+    if (changedMeds.length === 0) {
+      // Sólo advertencias: es operativo, va únicamente al admin (sin botón).
+      await transporter.sendMail({
+        from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
+        to: ALERT_TO.join(', '),
+        subject: `⚠ GLP-1 scraper: advertencias (sin cambios de precios)`,
+        html: buildEmailHtml(changedMeds, changesByMed, warnings),
+      });
+      console.log('  ✉ Email de advertencias enviado sólo al admin');
+      return;
+    }
+    // Cambios de precio: es lo que recibe el equipo, pero SÓLO después de que
+    // el admin lo autorice desde la vista previa. Al equipo le va el mail sin
+    // las advertencias del scraper; esas las ve únicamente el admin.
+    const nCambios = changedMeds.reduce((s, med) => s + ((changesByMed[med] || []).length), 0);
+    await enviarVistaPrevia(transporter, {
+      tipo: 'cambios',
+      asunto: `💊 GLP-1 precios actualizados: ${changedMeds.join(', ')}`,
+      html: buildEmailHtml(changedMeds, changesByMed, []),
+      resumen: `${nCambios} ${nCambios === 1 ? 'cambio de precio' : 'cambios de precio'} en ${changedMeds.length} ${changedMeds.length === 1 ? 'producto' : 'productos'}`,
+      soloParaAdmin: require('./autorizacion.js').advertenciasAdminHtml(warnings),
+    });
   } catch (err) {
     console.error('  ✗ Error enviando email:', err.message);
+  }
+}
+
+// Envía al equipo los mails que el admin ya autorizó desde la vista previa.
+// Si hay alguno reciente todavía sin autorizar, se queda esperando para
+// mandarlo a los segundos de que toquen el botón; si hay uno autorizado fuera
+// de horario, espera a las 8 (ver autorizacion.js).
+async function enviarAutorizados() {
+  if (!GMAIL_APP_PASSWORD) {
+    console.log('  ⚠ GMAIL_APP_PASSWORD no configurado — no se pueden enviar los mails autorizados');
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`\n[${new Date().toISOString()}] Envío de mails autorizados`);
+  initFirebase();
+  const transporter = crearTransporter();
+  try {
+    const r = await require('./autorizacion.js').esperarYEnviar(db, {
+      enviar: async (mail) => {
+        const opts = {
+          from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
+          to: ALERT_TO.join(', '),
+          subject: mail.asunto,
+          html: mail.html,
+        };
+        // El equipo va en copia oculta. Una prueba (soloAdmin) no lleva BCC.
+        if (!mail.soloAdmin) opts.bcc = ALERT_BCC.join(', ');
+        await transporter.sendMail(opts);
+      },
+      log: (m) => console.log(m),
+    });
+    console.log(`— Enviados: ${r.enviados} · con error: ${r.errores} · vencidos: ${r.vencidos} · fin: ${r.motivo}`);
+    // Si se llegó al tiempo máximo con mails todavía abiertos, el workflow
+    // encadena otra corrida (lee este output).
+    if (process.env.GITHUB_OUTPUT) {
+      require('fs').appendFileSync(process.env.GITHUB_OUTPUT, `continuar=${r.continuar ? 'true' : 'false'}\n`);
+    }
+    if (r.errores > 0) process.exitCode = 1;
+  } finally {
+    await admin.app().delete();
   }
 }
 
@@ -986,7 +1057,7 @@ async function main() {
 module.exports = { parsePrice, extractMgValues, matchDose, parsePricesFromHtml, MEDICATIONS, PRODUCT_META, normalizeMeta, buildSnapshot, buildMounjaroCalcFields, planMounjaroSync, MOUNJARO_CALC, esAlerta, withRetries };
 
 if (require.main === module) {
-  const run = TEST_EMAIL ? sendTestEmail() : main();
+  const run = TEST_EMAIL ? sendTestEmail() : ENVIAR_AUTORIZADOS ? enviarAutorizados() : main();
   run.catch(err => {
     console.error('Fatal error:', err);
     process.exit(1);
