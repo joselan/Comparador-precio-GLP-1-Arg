@@ -6,6 +6,8 @@ rules_version = '2';
 // únicamente desde el scraper (GitHub Actions), que usa el Admin SDK con service
 // account y por diseño IGNORA estas reglas. Por eso desde el cliente NO se
 // permite ninguna escritura; solo lectura pública de precios e historial.
+//
+// Única excepción: autorizar un mail al equipo (ver emailPendientes más abajo).
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -19,6 +21,24 @@ service cloud.firestore {
     match /priceHistory/{document} {
       allow read: if true;
       allow write: if false;
+    }
+
+    // Mails al equipo pendientes de autorización (ver scripts/autorizacion.js).
+    // Los crea el scraper con el Admin SDK. El id del documento es un secreto
+    // aleatorio que viaja SÓLO en el link del mail de vista previa que recibe el
+    // admin. Quien tiene ese link puede:
+    //   - leer ESE documento (get) para ver qué se va a enviar y en qué estado está;
+    //   - autorizarlo: pasar `estado` a 'aprobado' desde 'pendiente' (o desde
+    //     'error', para reintentar), sin tocar ningún otro campo.
+    // No se puede listar la colección (no hay forma de descubrir ids), ni crear,
+    // ni borrar, ni cambiar el contenido del mail o sus destinatarios. El envío
+    // lo hace después el workflow "Enviar mails autorizados".
+    match /emailPendientes/{id} {
+      allow get: if true;
+      allow list, create, delete: if false;
+      allow update: if resource.data.estado in ['pendiente', 'error']
+                    && request.resource.data.estado == 'aprobado'
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado']);
     }
 
     // Todo lo demás queda cerrado.

@@ -30,3 +30,4 @@ jobs:
           node test-snapshot.js
           node test-mounjaro-sync.js
           node test-retries.js
+          node test-autorizacion.js
