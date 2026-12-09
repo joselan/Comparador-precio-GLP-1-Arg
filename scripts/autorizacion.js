@@ -87,17 +87,22 @@ function textoDestinatarios(n, soloAdmin) {
 }
 
 // Cartel que va ARRIBA de la vista previa que recibe el admin.
-function avisoVistaPreviaHtml() {
+function avisoVistaPreviaHtml({ soloAdmin = false } = {}) {
+  const texto = soloAdmin
+    ? 'Es un mail de prueba y todavía no se envió. El botón para autorizarlo está al final.'
+    : 'Este mail todavía no se envió al equipo: solo lo recibiste vos. El botón para autorizarlo está al final.';
   return `<div style="max-width:640px;margin:0 auto 16px;font-family:system-ui,'Segoe UI',Arial,sans-serif;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:9px 12px;font-size:13px;color:#92400e">`
-    + `<b>Vista previa.</b> Este mail todavía no se envió al equipo: solo lo recibiste vos. El botón para autorizarlo está al final.</div>`;
+    + `<b>Vista previa.</b> ${texto}</div>`;
 }
 
 // Bloque con el botón, que va AL FINAL de la vista previa.
 function bloqueAutorizacionHtml(link, { destinatarios, soloAdmin = false } = {}) {
+  const titulo = soloAdmin ? 'Este mail de prueba todavía NO se envió' : 'Este mail todavía NO se envió al equipo';
+  const boton = soloAdmin ? 'Autorizo a mandar esta prueba (solo a mí)' : 'Autorizo a mandar este mail a todos';
   return `<div style="max-width:640px;margin:26px auto 0;font-family:system-ui,'Segoe UI',Arial,sans-serif;border:2px solid #f59e0b;background:#fffbeb;border-radius:12px;padding:18px 16px;text-align:center;box-sizing:border-box">`
-    + `<p style="margin:0 0 6px;font-size:16px;font-weight:700;color:#92400e">Este mail todavía NO se envió al equipo</p>`
+    + `<p style="margin:0 0 6px;font-size:16px;font-weight:700;color:#92400e">${titulo}</p>`
     + `<p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#92400e">Revisalo y, si está bien, autorizá el envío ${textoDestinatarios(destinatarios, soloAdmin)}.</p>`
-    + `<a href="${link}" style="display:inline-block;background:#1e40af;color:#ffffff;text-decoration:none;font-weight:700;font-size:16px;padding:14px 22px;border-radius:10px">Autorizo a mandar este mail a todos</a>`
+    + `<a href="${link}" style="display:inline-block;background:#1e40af;color:#ffffff;text-decoration:none;font-weight:700;font-size:16px;padding:14px 22px;border-radius:10px">${boton}</a>`
     + `<p style="margin:16px 0 0;font-size:12px;line-height:1.5;color:#a16207">Se abre una página para confirmar el envío. Si no lo autorizás, no le llega a nadie. El link vence en ${DIAS_VIGENCIA} días.</p>`
     + `<p style="margin:8px 0 0;font-size:11px;line-height:1.4;color:#a16207;word-break:break-all">Si el botón no funciona, copiá este link en el navegador:<br>${link}</p>`
     + `</div>`;

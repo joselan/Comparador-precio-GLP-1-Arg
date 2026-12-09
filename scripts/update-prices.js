@@ -536,7 +536,7 @@ async function enviarVistaPrevia(transporter, { tipo, asunto, html, resumen, sol
     from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,
     to: ALERT_TO.join(', '),
     subject: `[PARA AUTORIZAR] ${asunto}`,
-    html: aut.avisoVistaPreviaHtml() + html + soloParaAdmin + bloque,
+    html: aut.avisoVistaPreviaHtml({ soloAdmin }) + html + soloParaAdmin + bloque,
   });
   const destino = soloAdmin ? 'sólo al admin (prueba)' : `a ${ALERT_BCC.length} destinatarios del equipo`;
   console.log(`  ✉ Vista previa enviada al admin — el envío ${destino} queda pendiente de su autorización`);
@@ -624,8 +624,11 @@ async function enviarAutorizados() {
   console.log(`\n[${new Date().toISOString()}] Envío de mails autorizados`);
   initFirebase();
   const transporter = crearTransporter();
+  // Sólo para pruebas del encadenado: acorta la espera de esta corrida.
+  const maxMin = parseFloat(process.env.ESPERA_MAX_MINUTOS || '');
   try {
     const r = await require('./autorizacion.js').esperarYEnviar(db, {
+      maxMs: maxMin > 0 ? maxMin * 60 * 1000 : undefined,
       enviar: async (mail) => {
         const opts = {
           from: `"${EMAIL_FROM_NAME}" <${ADMIN_EMAIL}>`,

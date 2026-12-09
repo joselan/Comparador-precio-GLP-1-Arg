@@ -28,6 +28,11 @@ on:
   schedule:
     - cron: '23 */3 * * *'  # respaldo, cada 3 h (minuto 23: lejos de la hora en punto, que es cuando GitHub más demora)
   workflow_dispatch:
+    inputs:
+      max_minutos:
+        description: 'Sólo para pruebas: minutos máximos de espera de esta corrida (vacío = 300)'
+        type: string
+        default: ''
 
 # Una sola corrida a la vez: la que está esperando atiende TODOS los mails
 # abiertos (también los que aparezcan después). Si se dispara otra mientras
@@ -65,6 +70,7 @@ jobs:
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ESPERA_MAX_MINUTOS: ${{ inputs.max_minutos }}
 
       # Se llegó al tiempo máximo y todavía hay mails abiertos: sigue otra
       # corrida. (workflow_dispatch es de los pocos eventos que el GITHUB_TOKEN
