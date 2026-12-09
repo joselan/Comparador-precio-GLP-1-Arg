@@ -84,7 +84,9 @@ const HORA = 60 * 60 * 1000;
   const bloque = bloqueAutorizacionHtml('https://x/autorizar?id=abc', { destinatarios: 27 });
   check('El bloque trae el botón con el link', bloque.includes('href="https://x/autorizar?id=abc"') && bloque.includes('Autorizo a mandar este mail a todos'));
   check('El bloque dice a cuántas casillas va', bloque.includes('27 casillas'));
-  check('El bloque de prueba aclara que no le llega al equipo', bloqueAutorizacionHtml('l', { destinatarios: 27, soloAdmin: true }).includes('no le llega al equipo'));
+  const bloquePrueba = bloqueAutorizacionHtml('l', { destinatarios: 27, soloAdmin: true });
+  check('El bloque de prueba aclara que no le llega al equipo', bloquePrueba.includes('no le llega al equipo'));
+  check('El botón de la prueba no dice "a todos"', bloquePrueba.includes('Autorizo a mandar esta prueba (solo a mí)') && !bloquePrueba.includes('a todos'));
   check('Sin advertencias no hay bloque de advertencias', advertenciasAdminHtml([]) === '');
   check('Las advertencias se marcan como sólo para el admin', advertenciasAdminHtml(['algo raro']).includes('no se envía al equipo'));
 
