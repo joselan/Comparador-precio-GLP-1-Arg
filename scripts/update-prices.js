@@ -68,7 +68,7 @@ const ALERT_BCC = (process.env.ALERT_BCC || [
   'mlusso', 'pbarrios', 'gtusman', 'fmaldonado', 'mdelgado', 'ccubasso', 'vacastillo',
   'asantos', 'pahumada', 'pgonzalez', 'ethomas', 'rdefeo', 'sferreyra', 'mgarrido',
   'mponferrada', 'vmoyano', 'jlanglois', 'nmancuso', 'vrois', 'sgutierrez', 'elix',
-  'lcano', 'aaudisio', 'lrolon', 'sserpa', 'vkondratiuk', 'amignani',
+  'lcano', 'aaudisio', 'lrolon', 'sserpa', 'vkondratiuk', 'amignani', 'jpizarro',
 ].map((u) => `${u}@adium.com.ar`).join(', '))
   .split(',').map((s) => s.trim()).filter(Boolean);
 
