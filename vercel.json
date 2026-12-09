@@ -18,6 +18,14 @@
       ]
     },
     {
+      "source": "/autorizar",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
+        { "key": "Referrer-Policy", "value": "no-referrer" }
+      ]
+    },
+    {
       "source": "/Imagenes/(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=86400" }

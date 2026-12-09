@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="referrer" content="no-referrer">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#1e40af">
+    <title>Autorizar envío al equipo</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <!--
+      Página de autorización de los mails al equipo (ver scripts/autorizacion.js).
+
+      Se llega desde el botón "Autorizo a mandar este mail a todos" de la vista
+      previa que recibe el admin: /autorizar?id=<id secreto>. Muestra qué se va a
+      enviar y en qué estado está, y al confirmar pasa el documento
+      emailPendientes/<id> de 'pendiente' a 'aprobado'. Eso es lo único que las
+      reglas de Firestore le permiten a esta página; el envío lo hace después el
+      workflow "Enviar mails autorizados".
+
+      Es una página suelta (no pasa por el build del front): HTML + JS común.
+    -->
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 20px 16px 40px;
+            background: #f1f5f9;
+            color: #0f172a;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+            font-size: 16px;
+            line-height: 1.5;
+            -webkit-text-size-adjust: 100%;
+        }
+        main {
+            max-width: 520px;
+            margin: 0 auto;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 16px;
+            padding: 22px 18px;
+        }
+        .marca { margin: 0 0 4px; font-size: 13px; color: #64748b; }
+        h1 { margin: 0 0 18px; font-size: 22px; line-height: 1.25; color: #1e40af; text-wrap: balance; }
+        .estado { border-radius: 12px; padding: 14px; border: 1px solid #e2e8f0; background: #f8fafc; }
+        .estado b { display: block; font-size: 17px; }
+        .estado span { display: block; margin-top: 2px; font-size: 14px; color: #475569; overflow-wrap: anywhere; }
+        .estado.pendiente { background: #fffbeb; border-color: #fcd34d; }
+        .estado.pendiente b { color: #92400e; }
+        .estado.curso { background: #eff6ff; border-color: #bfdbfe; }
+        .estado.curso b { color: #1e40af; }
+        .estado.listo { background: #f0fdf4; border-color: #bbf7d0; }
+        .estado.listo b { color: #166534; }
+        .estado.mal { background: #fef2f2; border-color: #fecaca; }
+        .estado.mal b { color: #991b1b; }
+        dl { margin: 18px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 14px; }
+        dt { color: #64748b; }
+        dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+        button {
+            display: block;
+            width: 100%;
+            margin: 20px 0 0;
+            min-height: 54px;
+            padding: 14px 16px;
+            border: 0;
+            border-radius: 12px;
+            background: #1e40af;
+            color: #ffffff;
+            font: inherit;
+            font-size: 17px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        button:hover { background: #1d3a9e; }
+        button:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+        button:disabled { background: #94a3b8; cursor: default; }
+        .nota { margin: 12px 0 0; font-size: 13px; color: #64748b; }
+        details { margin: 20px 0 0; border-top: 1px solid #e2e8f0; padding-top: 14px; }
+        summary { cursor: pointer; font-size: 14px; font-weight: 600; color: #1e40af; }
+        iframe { display: block; width: 100%; height: 420px; margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+    <main>
+        <p class="marca">Comparador precios GLP-1/GIP Argentina</p>
+        <h1>Autorizar envío al equipo</h1>
+
+        <div id="estado" class="estado" role="status" aria-live="polite"><b>Cargando…</b></div>
+
+        <dl id="datos" hidden>
+            <dt>Asunto</dt><dd id="asunto"></dd>
+            <dt>Contenido</dt><dd id="resumen"></dd>
+            <dt>Se envía</dt><dd id="destino"></dd>
+            <dt>Generado</dt><dd id="creado"></dd>
+        </dl>
+
+        <button id="btn" type="button" hidden>Enviar a todo el equipo</button>
+        <p id="nota" class="nota" hidden></p>
+
+        <details id="vista" hidden>
+            <summary>Ver el mail que se va a enviar</summary>
+            <iframe id="marco" title="Vista previa del mail" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+        </details>
+    </main>
+
+    <!-- Firebase SDK (misma versión que la web principal) -->
+    <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore-compat.js"></script>
+    <script>
+    (function () {
+        var HORA_DESDE = 8, HORA_HASTA = 21;   // horario de envío al equipo (hora de Argentina)
+        var HORAS_ESPERA_ACTIVA = 24;          // mientras tanto, el envío es inmediato al autorizar
+        var REVISIONES = '8, 12, 16 o 20 h';
+        var ZONA = 'America/Argentina/Buenos_Aires';
+
+        function $(id) { return document.getElementById(id); }
+
+        function mostrarEstado(clase, titulo, detalle) {
+            var caja = $('estado');
+            caja.className = 'estado ' + clase;
+            caja.textContent = '';
+            var b = document.createElement('b');
+            b.textContent = titulo;
+            caja.appendChild(b);
+            if (detalle) {
+                var s = document.createElement('span');
+                s.textContent = detalle;
+                caja.appendChild(s);
+            }
+        }
+        function mostrar(id, visible) { $(id).hidden = !visible; }
+
+        function horaArgentina(d) {
+            return parseInt(new Intl.DateTimeFormat('es-AR', { timeZone: ZONA, hour: 'numeric', hour12: false }).format(d), 10) % 24;
+        }
+        function enHorario(d) {
+            var h = horaArgentina(d);
+            return h >= HORA_DESDE && h < HORA_HASTA;
+        }
+        function fechaHora(ts) {
+            if (!ts || typeof ts.toDate !== 'function') return '';
+            // "miércoles 9/12, 15:06 h" (hora de Argentina, formato 24 h)
+            var p = {};
+            new Intl.DateTimeFormat('es-AR', {
+                timeZone: ZONA, weekday: 'long', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+            }).formatToParts(ts.toDate()).forEach(function (x) { p[x.type] = x.value; });
+            return p.weekday + ' ' + p.day + '/' + p.month + ', ' + p.hour + ':' + p.minute + ' h';
+        }
+        function milis(ts) { return ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0; }
+
+        var id = new URLSearchParams(location.search).get('id') || '';
+        if (!/^[a-f0-9]{48}$/.test(id)) {
+            mostrarEstado('mal', 'Link inválido', 'Abrí esta página desde el botón del mail de vista previa.');
+            return;
+        }
+        if (typeof firebase === 'undefined' || !firebase.firestore) {
+            mostrarEstado('mal', 'No se pudo cargar la página', 'Revisá la conexión y volvé a abrir el link.');
+            return;
+        }
+
+        firebase.initializeApp({
+            apiKey: "AIzaSyAY7dHhkuR8hu582U6O4fi1q5hNUNNedp8",
+            authDomain: "comparador-precios-glp-1-arg.firebaseapp.com",
+            projectId: "comparador-precios-glp-1-arg",
+            storageBucket: "comparador-precios-glp-1-arg.firebasestorage.app",
+            messagingSenderId: "386577878312",
+            appId: "1:386577878312:web:d1dec769f1bf123c72941d"
+        });
+        var ref = firebase.firestore().collection('emailPendientes').doc(id);
+
+        var ultimo = null;        // último snapshot recibido
+        var autorizando = false;  // hay un toque del botón en curso
+        var aprobadoVistoEn = 0;  // cuándo vimos por primera vez el estado 'aprobado'
+        var htmlCargado = null;   // html ya puesto en la vista previa
+        var avisoError = '';
+
+        function destino(d) {
+            if (d.soloAdmin) return 'Solo a vos (es una prueba)';
+            return 'A las ' + d.destinatarios + ' casillas del equipo, en copia oculta';
+        }
+
+        function cuandoSale(d, ahora) {
+            if (!enHorario(ahora)) return 'sale a las ' + HORA_DESDE + ':00 h (el envío es de ' + HORA_DESDE + ' a ' + HORA_HASTA + ' h)';
+            var reciente = ahora.getTime() - milis(d.creadoEn) < HORAS_ESPERA_ACTIVA * 3600 * 1000;
+            return reciente ? 'sale en el momento' : 'sale en la próxima revisión (' + REVISIONES + ')';
+        }
+
+        function render() {
+            if (!ultimo) return;
+            if (!ultimo.exists) {
+                mostrarEstado('mal', 'Link inválido', 'Este link no corresponde a ningún mail para autorizar.');
+                mostrar('datos', false); mostrar('btn', false); mostrar('nota', false); mostrar('vista', false);
+                return;
+            }
+            var d = ultimo.data();
+            var ahora = new Date();
+            var btn = $('btn');
+            var nota = $('nota');
+
+            $('asunto').textContent = d.asunto || '';
+            $('resumen').textContent = d.resumen || '—';
+            $('destino').textContent = destino(d);
+            $('creado').textContent = fechaHora(d.creadoEn);
+            mostrar('datos', true);
+
+            if (d.html && d.html !== htmlCargado) {
+                htmlCargado = d.html;
+                $('marco').srcdoc = '<!doctype html><meta charset="utf-8"><base target="_blank"><body style="margin:10px">' + d.html + '</body>';
+            }
+            mostrar('vista', !!d.html);
+
+            var estado = d.estado;
+            if (estado === 'pendiente' && ahora.getTime() > milis(d.venceEn)) estado = 'vencido';
+            if (estado !== 'aprobado') aprobadoVistoEn = 0;
+
+            var verBoton = false, textoBoton = '', textoNota = '';
+
+            if (autorizando) {
+                // El toque ya salió pero el servidor todavía no lo confirmó: no
+                // se muestra "Autorizado" hasta que la autorización quede guardada.
+                mostrarEstado('curso', 'Autorizando…', 'No cierres esta página. Si tarda, revisá la conexión.');
+            } else if (estado === 'pendiente') {
+                mostrarEstado('pendiente', 'Pendiente de autorización', d.soloAdmin
+                    ? 'Es un mail de prueba: todavía no se envió.'
+                    : 'Todavía no se envió a nadie del equipo.');
+                verBoton = true;
+                textoBoton = d.soloAdmin ? 'Enviar la prueba (solo a mí)' : 'Enviar a todo el equipo';
+                textoNota = 'Si lo autorizás ahora, ' + cuandoSale(d, ahora) + '. Si no lo autorizás, no se envía.';
+            } else if (estado === 'aprobado') {
+                if (!aprobadoVistoEn) aprobadoVistoEn = ahora.getTime();
+                var tarda = ahora.getTime() - aprobadoVistoEn > 3 * 60 * 1000;
+                var detalle = 'El mail ' + cuandoSale(d, ahora) + '.';
+                if (enHorario(ahora) && tarda) detalle = 'Está tardando más de lo normal: sale en la próxima revisión (' + REVISIONES + ').';
+                mostrarEstado('curso', 'Autorizado', detalle + ' Esta página se actualiza sola.');
+            } else if (estado === 'enviando') {
+                mostrarEstado('curso', 'Enviando…', 'Esta página se actualiza sola.');
+            } else if (estado === 'enviado') {
+                mostrarEstado('listo', 'Enviado', (d.soloAdmin
+                    ? 'Se envió solo a vos (era una prueba)'
+                    : 'Se envió a las ' + d.destinatarios + ' casillas del equipo')
+                    + (d.enviadoEn ? ' el ' + fechaHora(d.enviadoEn) : '') + '.');
+            } else if (estado === 'vencido') {
+                mostrarEstado('mal', 'Este link venció', 'Pasaron más de 7 días sin autorizarlo. No se envió a nadie.');
+            } else if (estado === 'error') {
+                mostrarEstado('mal', 'No se pudo enviar', d.error || 'Hubo un problema con el envío.');
+                verBoton = true;
+                textoBoton = 'Reintentar el envío';
+                textoNota = 'Si reintentás ahora, ' + cuandoSale(d, ahora) + '.';
+            } else {
+                mostrarEstado('mal', 'Estado desconocido', String(d.estado || ''));
+            }
+
+            if (avisoError) textoNota = avisoError;
+            mostrar('btn', verBoton);
+            if (verBoton) btn.textContent = textoBoton;
+            nota.textContent = textoNota;
+            mostrar('nota', !!textoNota);
+        }
+
+        $('btn').addEventListener('click', function () {
+            if (autorizando) return;
+            autorizando = true;
+            avisoError = '';
+            render();
+            // La promesa se resuelve recién cuando el servidor guardó la autorización.
+            ref.update({ estado: 'aprobado' }).then(function () {
+                autorizando = false;
+                render();
+            }).catch(function (err) {
+                autorizando = false;
+                avisoError = 'No se pudo autorizar (' + ((err && err.code) || 'error') + '). Recargá la página y probá de nuevo.';
+                render();
+            });
+        });
+
+        // La vista previa se achica para que el mail entre a lo ancho (en el
+        // teléfono la tabla de precios es más ancha que el recuadro) y toma el
+        // alto del contenido. Se recalcula al desplegarla.
+        function ajustarMarco() {
+            var marco = $('marco');
+            try {
+                var doc = marco.contentDocument;
+                if (!doc || !doc.body) return;
+                doc.body.style.zoom = '';
+                var hace = doc.documentElement.clientWidth;
+                var falta = doc.documentElement.scrollWidth;
+                if (hace > 0 && falta > hace) doc.body.style.zoom = String(Math.floor((hace / falta) * 100) / 100);
+                var alto = doc.documentElement.scrollHeight;
+                if (alto > 0) marco.style.height = (alto + 4) + 'px';
+            } catch (e) { /* se queda con el tamaño por defecto */ }
+        }
+        $('vista').addEventListener('toggle', ajustarMarco);
+        $('marco').addEventListener('load', ajustarMarco);
+
+        ref.onSnapshot(function (snap) {
+            ultimo = snap;
+            render();
+        }, function (err) {
+            mostrarEstado('mal', 'No se pudo cargar', 'Revisá la conexión y volvé a abrir el link. (' + ((err && err.code) || 'error') + ')');
+        });
+
+        // Los textos dependen de la hora (horario de envío, vencimiento).
+        setInterval(render, 30000);
+    })();
+    </script>
+</body>
+</html>
