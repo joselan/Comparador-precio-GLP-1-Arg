@@ -1,0 +1,76 @@
+name: Enviar mails autorizados
+
+# Envía al equipo los mails que el admin autorizó desde la vista previa.
+#
+# Ningún mail le llega al equipo directo: el scraper lo guarda como pendiente y
+# le manda SÓLO al admin una vista previa con el botón "Autorizo a mandar este
+# mail a todos" (ver scripts/autorizacion.js y autorizar.html). Este workflow es
+# el que hace el envío una vez autorizado, siempre entre las 8 y las 21 ART.
+#
+# Cómo funciona:
+#   - Arranca al terminar cada corrida del scraper y cada email de prueba (que es
+#     cuando puede haber un pendiente nuevo). Si no hay nada abierto, termina en
+#     segundos.
+#   - Si hay un mail reciente esperando la autorización, o uno autorizado fuera
+#     de horario esperando las 8, la corrida se queda viva revisando: así el mail
+#     sale a los segundos de tocar el botón (o a las 8 en punto) sin depender de
+#     los horarios programados de GitHub, que suelen dispararse con horas de
+#     atraso. Al llegar a su tiempo máximo (5 h) encadena otra corrida.
+#   - Cada 3 horas corre una revisión de respaldo: retoma la espera si una
+#     corrida se cortó y envía lo que se haya autorizado más de 24 h después de
+#     recibir la vista previa (a esos ya no se los espera en vivo).
+#   - También se puede disparar a mano desde la pestaña Actions.
+
+on:
+  workflow_run:
+    workflows: ['Update GLP-1 Prices', 'Test Alert Email']
+    types: [completed]
+  schedule:
+    - cron: '23 */3 * * *'  # respaldo, cada 3 h (minuto 23: lejos de la hora en punto, que es cuando GitHub más demora)
+  workflow_dispatch:
+
+# Una sola corrida a la vez: la que está esperando atiende TODOS los mails
+# abiertos (también los que aparezcan después). Si se dispara otra mientras
+# tanto, queda en cola y toma la posta cuando la primera termina.
+concurrency:
+  group: enviar-autorizados
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # para encadenar la próxima corrida (workflow_dispatch)
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    # La espera corta sola a las 5 h (ver esperarYEnviar); el límite de GitHub es 6 h.
+    timeout-minutes: 330
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+        working-directory: scripts
+
+      - name: Enviar mails autorizados
+        id: enviar
+        run: node update-prices.js --enviar-autorizados
+        working-directory: scripts
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+
+      # Se llegó al tiempo máximo y todavía hay mails abiertos: sigue otra
+      # corrida. (workflow_dispatch es de los pocos eventos que el GITHUB_TOKEN
+      # puede disparar.) Queda en cola unos segundos, hasta que termina esta.
+      - name: Encadenar la próxima corrida
+        if: always() && steps.enviar.outputs.continuar == 'true'
+        run: gh workflow run enviar-autorizados.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -112,7 +112,6 @@
     (function () {
         var HORA_DESDE = 8, HORA_HASTA = 21;   // horario de envío al equipo (hora de Argentina)
         var HORAS_ESPERA_ACTIVA = 24;          // mientras tanto, el envío es inmediato al autorizar
-        var REVISIONES = '8, 12, 16 o 20 h';
         var ZONA = 'America/Argentina/Buenos_Aires';
 
         function $(id) { return document.getElementById(id); }
@@ -184,7 +183,7 @@
         function cuandoSale(d, ahora) {
             if (!enHorario(ahora)) return 'sale a las ' + HORA_DESDE + ':00 h (el envío es de ' + HORA_DESDE + ' a ' + HORA_HASTA + ' h)';
             var reciente = ahora.getTime() - milis(d.creadoEn) < HORAS_ESPERA_ACTIVA * 3600 * 1000;
-            return reciente ? 'sale en el momento' : 'sale en la próxima revisión (' + REVISIONES + ')';
+            return reciente ? 'sale en el momento' : 'sale dentro de las próximas horas (pasaron más de ' + HORAS_ESPERA_ACTIVA + ' h desde que se generó)';
         }
 
         function render() {
@@ -232,7 +231,7 @@
                 if (!aprobadoVistoEn) aprobadoVistoEn = ahora.getTime();
                 var tarda = ahora.getTime() - aprobadoVistoEn > 3 * 60 * 1000;
                 var detalle = 'El mail ' + cuandoSale(d, ahora) + '.';
-                if (enHorario(ahora) && tarda) detalle = 'Está tardando más de lo normal: sale en la próxima revisión (' + REVISIONES + ').';
+                if (enHorario(ahora) && tarda) detalle = 'Está tardando más de lo normal: sale dentro de las próximas horas.';
                 mostrarEstado('curso', 'Autorizado', detalle + ' Esta página se actualiza sola.');
             } else if (estado === 'enviando') {
                 mostrarEstado('curso', 'Enviando…', 'Esta página se actualiza sola.');

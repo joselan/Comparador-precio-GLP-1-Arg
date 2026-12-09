@@ -200,19 +200,62 @@ const HORA = 60 * 60 * 1000;
   res = await esperarYEnviar(fakeDb(), { enviar, dormir: async () => { throw new Error('no debería dormir'); } });
   check('esperarYEnviar: sin pendientes no espera', res.pasadas === 1 && res.enviados === 0);
 
-  // --- esperarYEnviar: corta al terminar el horario ---
+  // --- esperarYEnviar: de noche sigue esperando y a las 8 envía ---
   const db10 = fakeDb();
-  await crearPendiente(db10, { tipo: 'cambios', asunto: 'Tarde', html: 'x', destinatarios: 27, ahora: art(9, 20, 50) });
-  t = art(9, 20, 55).getTime();
-  res = await esperarYEnviar(db10, { enviar, reloj: () => new Date(t), dormir: async () => { t += 60 * 1000; } });
-  check('esperarYEnviar: a las 21 deja de esperar', res.motivo === 'fuera del horario de envío' && res.pasadas === 6);
+  const id10 = await crearPendiente(db10, { tipo: 'cambios', asunto: 'Nocturno', html: 'x', destinatarios: 27, ahora: art(9, 20, 50) });
+  t = art(9, 22, 0).getTime();
+  const env10 = [];
+  const pausas = [];
+  res = await esperarYEnviar(db10, {
+    enviar: async (d) => { env10.push({ ...d, a: new Date(t) }); },
+    reloj: () => new Date(t),
+    dormir: async (ms) => { pausas.push(ms); t += ms; if (pausas.length === 5) db10._data.get(id10).estado = 'aprobado'; },
+    maxMs: 24 * HORA,
+  });
+  check('esperarYEnviar: autorizado de noche NO sale de noche', env10.length === 1 && horaART(env10[0].a) === 8);
+  check('…sale a las 8:00 en punto (sin esperar otra corrida)', env10[0].a.getTime() - art(10, 8, 0).getTime() < 60 * 1000 && env10[0].a.getTime() >= art(10, 8, 0).getTime());
+  check('Fuera de horario revisa cada minuto, no cada 10 s', pausas.every((ms) => ms === 60 * 1000));
+  check('Al enviar el último termina solo (no encadena otra corrida)', res.continuar === false && res.enviados === 1);
 
-  // --- esperarYEnviar: respeta el tiempo máximo ---
+  // --- esperarYEnviar: al llegar al máximo pide encadenar otra corrida ---
   const db11 = fakeDb();
   await crearPendiente(db11, { tipo: 'cambios', asunto: 'Largo', html: 'x', destinatarios: 27, ahora: art(9, 9, 0) });
   t = art(9, 9, 0).getTime();
   res = await esperarYEnviar(db11, { enviar, reloj: () => new Date(t), dormir: async (ms) => { t += ms; }, maxMs: 60 * 1000, intervaloMs: 10 * 1000 });
   check('esperarYEnviar: corta al llegar al máximo', res.motivo.startsWith('tiempo máximo') && t - art(9, 9, 0).getTime() <= 60 * 1000);
+  check('…y pide encadenar la próxima corrida', res.continuar === true);
+
+  // --- esperarYEnviar: un pendiente de más de 24 h no retiene la corrida ---
+  const db12 = fakeDb();
+  await crearPendiente(db12, { tipo: 'cambios', asunto: 'Ignorado', html: 'x', destinatarios: 27, ahora: art(7, 9, 0) });
+  t = art(9, 9, 0).getTime();
+  res = await esperarYEnviar(db12, { enviar, reloj: () => new Date(t), dormir: async () => { throw new Error('no debería esperar'); } });
+  check('esperarYEnviar: pendiente ignorado más de 24 h → no se queda esperando', res.pasadas === 1 && res.continuar === false);
+
+  // --- esperarYEnviar: un envío en curso de otra corrida se sigue hasta resolverlo ---
+  const db13 = fakeDb();
+  const id13 = await crearPendiente(db13, { tipo: 'cambios', asunto: 'En curso', html: 'x', destinatarios: 27, ahora: art(9, 10, 0) });
+  Object.assign(db13._data.get(id13), { estado: 'enviando', enviandoDesde: art(9, 10, 0) });
+  t = art(9, 10, 1).getTime();
+  res = await esperarYEnviar(db13, { enviar, reloj: () => new Date(t), dormir: async (ms) => { t += ms; }, maxMs: HORA });
+  check('esperarYEnviar: envío colgado → lo marca con error y sigue disponible para reintentar', db13._data.get(id13).estado === 'error' && res.errores === 1);
+
+  // --- esperarYEnviar: un corte pasajero de la base no corta la espera ---
+  const db14 = fakeDb();
+  const id14 = await crearPendiente(db14, { tipo: 'cambios', asunto: 'Con cortes', html: 'x', destinatarios: 27, ahora: art(9, 10, 0) });
+  db14._data.get(id14).estado = 'aprobado';
+  let cortes = 2;
+  const colOriginal = db14.collection.bind(db14);
+  db14.collection = (n) => { if (cortes > 0) { cortes--; throw new Error('UNAVAILABLE'); } return colOriginal(n); };
+  t = art(9, 10, 1).getTime();
+  const env14 = [];
+  res = await esperarYEnviar(db14, { enviar: async (d) => { env14.push(d); }, reloj: () => new Date(t), dormir: async (ms) => { t += ms; } });
+  check('esperarYEnviar: tras dos cortes de la base igual envía (una vez)', env14.length === 1 && res.enviados === 1);
+  let tiro = false;
+  try {
+    await esperarYEnviar({ collection() { throw new Error('caída total'); } }, { enviar, reloj: () => new Date(t), dormir: async (ms) => { t += ms; }, maxFallosSeguidos: 3 });
+  } catch (e) { tiro = e.message === 'caída total'; }
+  check('esperarYEnviar: si la base no vuelve, corta con error (la corrida queda en rojo)', tiro);
 
   console.log(failures === 0 ? '\n✅ TODOS LOS TESTS DE autorización PASARON' : `\n❌ ${failures} TESTS FALLARON`);
   process.exit(failures === 0 ? 0 : 1);
