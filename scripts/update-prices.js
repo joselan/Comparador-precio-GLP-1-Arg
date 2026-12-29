@@ -113,7 +113,15 @@ const MEDICATIONS = {
     ],
   },
   Dutide: {
+    // Desde el 28/12/2026 alfabeta separó Dutide en dos productos: "DUTIDE"
+    // (sólo los comprimidos orales) y "DUTIDE INYECTABLE" (jeringas prellenadas
+    // x4 y lapiceras importadas). El comparador usa las jeringas x4, así que
+    // vamos a la página del inyectable (`slug`) y nos quedamos sólo con las
+    // filas de jeringa (`rowFilter`): la lapicera de 1 mg tiene otro precio y,
+    // si no se filtrara, pisaría el de la jeringa de 1 mg.
     searchTerm: 'dutide',
+    slug: 'dutide-inyectable',
+    rowFilter: /jer\.?\s*prell/i,
     doses: [
       { dbName: '0.25mg (x4)', mg: [0.25] },
       { dbName: '0.5mg (x4)',  mg: [0.5] },
@@ -717,8 +725,8 @@ async function getProductPageHtml(browser, searchTerm) {
     // Alfabeta discontinuó el buscador (buscar.html ahora da "404 page not
     // found"). Vamos directo a la página del producto
     // (https://www.alfabeta.net/precio/<producto>.html), que ya trae la tabla
-    // de precios de todas sus presentaciones. El searchTerm es el slug exacto
-    // del producto (mounjaro, ozempic, wegovy, dutide, obetide).
+    // de precios de todas sus presentaciones. Se usa el `slug` del producto si
+    // lo tiene (dutide-inyectable) y si no el searchTerm (mounjaro, ozempic...).
     await page.goto(`https://www.alfabeta.net/precio/${encodeURIComponent(searchTerm)}.html`, {
       waitUntil: 'networkidle2',
       timeout: NAV_TIMEOUT,
@@ -769,6 +777,9 @@ function parsePricesFromHtml(html, medName, config, { log = false } = {}) {
     if (!price || price < 1000) return;
 
     const doseText = rowText.replace(/\$.*$/, '').trim();
+    // Algunos productos traen presentaciones que el comparador no usa (ej. las
+    // lapiceras de Dutide inyectable): se descartan antes de matchear la dosis.
+    if (config.rowFilter && !config.rowFilter.test(doseText)) return;
     const mgValues = extractMgValues(doseText);
     if (mgValues.length === 0) return;
     if (log) console.log(`  "${doseText.substring(0, 70)}" [${mgValues.join(' / ')} mg] → ${formatARS(price)}`);
@@ -796,7 +807,7 @@ function parsePricesFromHtml(html, medName, config, { log = false } = {}) {
 async function scrapeMedication(browser, medName, config) {
   const warnings = [];
   // Reintenta la navegación: un timeout puntual de alfabeta no debe frenar al producto.
-  const html = await withRetries(() => getProductPageHtml(browser, config.searchTerm), { label: medName });
+  const html = await withRetries(() => getProductPageHtml(browser, config.slug || config.searchTerm), { label: medName });
   if (!html) {
     warnings.push(`${medName}: la búsqueda en alfabeta no devolvió resultados.`);
     return { prices: {}, warnings };
