@@ -366,6 +366,11 @@ function matchDose(doses, mgValues) {
   return { dose: best[0] };
 }
 
+// ¿La fila es de una presentación que el comparador usa? (ver `rowFilter`).
+function rowAllowed(config, doseText) {
+  return !config.rowFilter || config.rowFilter.test(doseText);
+}
+
 function formatARS(val) {
   return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(val);
 }
@@ -779,7 +784,7 @@ function parsePricesFromHtml(html, medName, config, { log = false } = {}) {
     const doseText = rowText.replace(/\$.*$/, '').trim();
     // Algunos productos traen presentaciones que el comparador no usa (ej. las
     // lapiceras de Dutide inyectable): se descartan antes de matchear la dosis.
-    if (config.rowFilter && !config.rowFilter.test(doseText)) return;
+    if (!rowAllowed(config, doseText)) return;
     const mgValues = extractMgValues(doseText);
     if (mgValues.length === 0) return;
     if (log) console.log(`  "${doseText.substring(0, 70)}" [${mgValues.join(' / ')} mg] → ${formatARS(price)}`);
@@ -1068,7 +1073,7 @@ async function main() {
   await admin.app().delete();
 }
 
-module.exports = { parsePrice, extractMgValues, matchDose, parsePricesFromHtml, MEDICATIONS, PRODUCT_META, normalizeMeta, buildSnapshot, buildMounjaroCalcFields, planMounjaroSync, MOUNJARO_CALC, esAlerta, withRetries };
+module.exports = { parsePrice, extractMgValues, matchDose, rowAllowed, parsePricesFromHtml, MEDICATIONS, PRODUCT_META, normalizeMeta, buildSnapshot, buildMounjaroCalcFields, planMounjaroSync, MOUNJARO_CALC, esAlerta, withRetries };
 
 if (require.main === module) {
   const run = TEST_EMAIL ? sendTestEmail() : ENVIAR_AUTORIZADOS ? enviarAutorizados() : main();

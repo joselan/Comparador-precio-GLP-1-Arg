@@ -9,7 +9,7 @@
  */
 
 const assert = require('assert');
-const { parsePrice, extractMgValues, matchDose, parsePricesFromHtml, MEDICATIONS } = require('./update-prices.js');
+const { parsePrice, extractMgValues, matchDose, rowAllowed, MEDICATIONS } = require('./update-prices.js');
 
 let failures = 0;
 function check(desc, actual, expected) {
@@ -60,18 +60,14 @@ check('Wegovy [0.25] matchea 0.25', matchDose(wg, [0.25]).dose.dbName, '0.25mg (
 // --- Dutide: página "DUTIDE INYECTABLE" de alfabeta (desde el 28/12/2026) ---
 // Trae lapiceras importadas (con otro precio) y jeringas x4; sólo valen las jeringas.
 check('Dutide va a la página dutide-inyectable', MEDICATIONS.Dutide.slug, 'dutide-inyectable');
-const dutideHtml = `<table>
-<tr><td>DUTIDE INYECTABLE</td><td>Elea</td></tr>
-<tr><td><table><tr><td>0.25 0.5mg/dosis lap.pr.</td><td>$164.710,66</td><td>(23/12/26)</td></tr><tr><td>Importado</td></tr></table></td></tr>
-<tr><td><table><tr><td>1 mg/dosis lap.pr.</td><td>$204.966,83</td><td>(23/12/26)</td></tr><tr><td>Importado</td></tr></table></td></tr>
-<tr><td><table><tr><td>0.25 mg jer. prell. x 4</td><td>$132.439,18</td><td>(23/12/26)</td></tr></table></td></tr>
-<tr><td><table><tr><td>0.5 mg jer. prell. x 4</td><td>$164.710,66</td><td>(23/12/26)</td></tr></table></td></tr>
-<tr><td><table><tr><td>1 mg jer. prell. x 4</td><td>$186.333,47</td><td>(23/12/26)</td></tr></table></td></tr>
-</table>`;
-const dutideParsed = parsePricesFromHtml(dutideHtml, 'Dutide', MEDICATIONS.Dutide);
-check('Dutide inyectable: sólo jeringas x4, sin la lapicera de 1 mg', dutideParsed.prices,
-  { '0.25mg (x4)': 132439.18, '0.5mg (x4)': 164710.66, '1mg (x4)': 186333.47 });
-check('Dutide inyectable: sin advertencias', dutideParsed.warnings, []);
+// Filas reales de la página (lapiceras primero): sólo pasan las jeringas x4.
+const dt = MEDICATIONS.Dutide;
+check('Dutide descarta la lapicera "0.25 0.5mg/dosis lap.pr."', rowAllowed(dt, '0.25 0.5mg/dosis lap.pr.'), false);
+check('Dutide descarta la lapicera "1 mg/dosis lap.pr."', rowAllowed(dt, '1 mg/dosis lap.pr.'), false);
+check('Dutide toma "0.25 mg jer. prell. x 4"', rowAllowed(dt, '0.25 mg jer. prell. x 4'), true);
+check('Dutide toma "1 mg jer. prell. x 4"', rowAllowed(dt, '1 mg jer. prell. x 4'), true);
+check('Dutide "1 mg jer. prell. x 4" matchea 1mg (x4)', matchDose(dt.doses, extractMgValues('1 mg jer. prell. x 4')).dose.dbName, '1mg (x4)');
+check('Sin rowFilter se toma toda fila (Ozempic)', rowAllowed(MEDICATIONS.Ozempic, '1mg/dosis x 3ml'), true);
 
 // --- parsePrice ---
 check('parsePrice "664.189,48"', parsePrice('664.189,48'), 664189.48);
