@@ -140,6 +140,67 @@ const MEDICATIONS = {
   },
 };
 
+// --- Vigilancia de semaglutida ---
+// En cada corrida se revisa en alfabeta la lista de TODOS los productos con
+// semaglutida. Si aparece una marca o un laboratorio que el comparador no sigue,
+// se avisa al admin (una sola vez por producto: los ya avisados quedan en
+// Firestore, en config/semaglutida.vistos).
+const SEMAGLUTIDA_URL = 'https://www.alfabeta.net/precio/srv?src=prs&mde=drg&idD=11525&patron=semaglutida';
+const SEMAGLUTIDA_CONOCIDOS = [
+  'DUTIDE|ELEA',
+  'DUTIDE INYECTABLE|ELEA',
+  'OBETIDE|ELEA',
+  'OZEMPIC|NOVO NORDISK',
+  'WEGOVY|NOVO NORDISK',
+];
+
+function textoPlano(html) {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&reg;|®/gi, '')
+    .replace(/&([aeiou])acute;/gi, '$1')
+    .replace(/&ntilde;/gi, 'n')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Lee la lista de resultados de la búsqueda por droga de alfabeta. Cada producto
+// es un link "document.prN.submit()" y su laboratorio un link "document.labN.submit()"
+// con el mismo N. Sin dependencias (regex) para que corra en los tests.
+function parseDrugSearchHtml(html) {
+  const productos = {};
+  const labs = {};
+  const re = /<a\b[^>]*document\.(pr|lab)(\d+)\.submit[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html || '')) !== null) {
+    const nombre = textoPlano(m[3]);
+    if (!nombre) continue;
+    (m[1].toLowerCase() === 'pr' ? productos : labs)[m[2]] = nombre;
+  }
+  return Object.keys(productos).map(n => ({ producto: productos[n], lab: labs[n] || '' }));
+}
+
+function claveSemaglutida({ producto, lab }) {
+  const norm = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+  return `${norm(producto)}|${norm(lab)}`;
+}
+
+// Devuelve los productos encontrados que no son conocidos ni fueron avisados antes.
+function nuevasSemaglutidas(encontrados, vistos = []) {
+  const ya = new Set([...SEMAGLUTIDA_CONOCIDOS, ...vistos]);
+  const salida = [];
+  const enEsta = new Set();
+  for (const e of encontrados) {
+    const k = claveSemaglutida(e);
+    if (ya.has(k) || enEsta.has(k)) continue;
+    enEsta.add(k);
+    salida.push({ ...e, clave: k });
+  }
+  return salida;
+}
+
 // --- Metadata canónica de cada producto ---
 // Fuente de verdad de los campos que NO son precios (laboratorio, PSP, etc.).
 // El scraper la aplica en cada corrida para mantener el documento de Firebase
@@ -513,6 +574,7 @@ const ALERT_MARKERS = [
   'Sync Mounjaro→calc falló',  // el sync a la app calc no pudo escribir
   'no encontró NINGÚN precio', // ¿cambió la página de alfabeta?
   'error de scraping',         // excepción scrapeando un producto
+  'Semaglutida nueva',         // otra marca/laboratorio con semaglutida en alfabeta
 ];
 function esAlerta(w) {
   return ALERT_MARKERS.some((m) => w.includes(m));
@@ -716,6 +778,10 @@ async function dumpDiag(page) {
 }
 
 async function getProductPageHtml(browser, searchTerm) {
+  return getAlfabetaHtml(browser, `https://www.alfabeta.net/precio/${encodeURIComponent(searchTerm)}.html`);
+}
+
+async function getAlfabetaHtml(browser, url) {
   const page = await browser.newPage();
   try {
     await page.setUserAgent(
@@ -732,7 +798,7 @@ async function getProductPageHtml(browser, searchTerm) {
     // (https://www.alfabeta.net/precio/<producto>.html), que ya trae la tabla
     // de precios de todas sus presentaciones. Se usa el `slug` del producto si
     // lo tiene (dutide-inyectable) y si no el searchTerm (mounjaro, ozempic...).
-    await page.goto(`https://www.alfabeta.net/precio/${encodeURIComponent(searchTerm)}.html`, {
+    await page.goto(url, {
       waitUntil: 'networkidle2',
       timeout: NAV_TIMEOUT,
     });
@@ -884,6 +950,7 @@ async function main() {
   const allWarnings = [];
   let structureChanged = false;
   let medsWithPrices = 0;
+  let semaglutidasNuevas = [];
 
   try {
     for (const [medName, config] of Object.entries(MEDICATIONS)) {
@@ -990,6 +1057,31 @@ async function main() {
 
       await new Promise(r => setTimeout(r, 2000));
     }
+
+    // Vigilancia de semaglutida: ¿apareció otra marca o laboratorio en alfabeta?
+    console.log('\n── Semaglutida (otras marcas) ──');
+    try {
+      let vistos = [];
+      if (!DRY_RUN) {
+        const sd = await db.collection('config').doc('semaglutida').get();
+        if (sd.exists && Array.isArray(sd.data().vistos)) vistos = sd.data().vistos;
+      }
+      const html = await withRetries(() => getAlfabetaHtml(browser, SEMAGLUTIDA_URL), { label: 'Semaglutida' });
+      const encontrados = parseDrugSearchHtml(html);
+      encontrados.forEach(e => console.log(`  ${e.producto} • ${e.lab}`));
+      if (encontrados.length === 0) {
+        allWarnings.push('Semaglutida: no se pudo leer la lista de productos de alfabeta (¿cambió la página?).');
+      } else {
+        semaglutidasNuevas = nuevasSemaglutidas(encontrados, vistos);
+        semaglutidasNuevas.forEach(n => allWarnings.push(
+          `🆕 Semaglutida nueva en alfabeta: ${n.producto}${n.lab ? ` (${n.lab})` : ''}. No está en el comparador; conviene revisar si se suma.`
+        ));
+        if (semaglutidasNuevas.length === 0) console.log('  → Sin marcas nuevas');
+      }
+    } catch (err) {
+      allWarnings.push(`Semaglutida: no se pudo revisar la lista de alfabeta — ${err.message}`);
+      console.error(`  ✗ ${err.message}`);
+    }
   } finally {
     await browser.close();
   }
@@ -1063,6 +1155,19 @@ async function main() {
     console.log(`\n— Sin cambios de precios ni alertas: no se envía email${info}`);
   }
 
+  // Semaglutidas nuevas ya avisadas: se guardan para no repetir el aviso.
+  if (semaglutidasNuevas.length > 0) {
+    try {
+      await db.collection('config').doc('semaglutida').set(
+        { vistos: admin.firestore.FieldValue.arrayUnion(...semaglutidasNuevas.map(n => n.clave)) },
+        { merge: true }
+      );
+      console.log(`🆕 Semaglutida: ${semaglutidasNuevas.length} producto(s) nuevo(s) avisado(s) y guardado(s).`);
+    } catch (err) {
+      console.error('  ✗ No se pudo guardar config/semaglutida:', err.message);
+    }
+  }
+
   // Control: si ningún producto devolvió precios, fallar el job para que
   // GitHub Actions lo marque en rojo y sea visible.
   if (medsWithPrices === 0) {
@@ -1073,7 +1178,7 @@ async function main() {
   await admin.app().delete();
 }
 
-module.exports = { parsePrice, extractMgValues, matchDose, rowAllowed, parsePricesFromHtml, MEDICATIONS, PRODUCT_META, normalizeMeta, buildSnapshot, buildMounjaroCalcFields, planMounjaroSync, MOUNJARO_CALC, esAlerta, withRetries };
+module.exports = { parsePrice, extractMgValues, matchDose, rowAllowed, parseDrugSearchHtml, nuevasSemaglutidas, SEMAGLUTIDA_CONOCIDOS, parsePricesFromHtml, MEDICATIONS, PRODUCT_META, normalizeMeta, buildSnapshot, buildMounjaroCalcFields, planMounjaroSync, MOUNJARO_CALC, esAlerta, withRetries };
 
 if (require.main === module) {
   const run = TEST_EMAIL ? sendTestEmail() : ENVIAR_AUTORIZADOS ? enviarAutorizados() : main();

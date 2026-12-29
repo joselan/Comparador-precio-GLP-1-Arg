@@ -31,3 +31,4 @@ jobs:
           node test-mounjaro-sync.js
           node test-retries.js
           node test-autorizacion.js
+          node test-semaglutida.js
